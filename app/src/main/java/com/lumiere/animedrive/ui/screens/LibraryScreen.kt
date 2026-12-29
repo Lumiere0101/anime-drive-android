@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,14 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -38,16 +42,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.ui.AnimeGroupUi
 import com.lumiere.animedrive.ui.components.EmptyStateBox
-import com.lumiere.animedrive.ui.components.EpisodeFileCard
+import com.lumiere.animedrive.ui.components.GroupedEpisodeCard
 import com.lumiere.animedrive.ui.components.PillBadge
+import com.lumiere.animedrive.ui.components.PosterImage
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,18 +97,20 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(filteredGroups, key = { it.animeSlug }) { group ->
-                    LaunchedEffect(group.animeSlug) {
-                        if (group.metadata == null) {
+                    LaunchedEffect(group.animeSlug, group.metadata?.posterUrl) {
+                        if (group.metadata?.posterUrl.isNullOrBlank()) {
                             onRequestMetadata(group.animeSlug, group.animeTitle)
                         }
                     }
-                    AnimeLibraryCard(
+                    AnimePosterGridCard(
                         group = group,
                         onClick = { selectedSlug = group.animeSlug },
                     )
@@ -122,34 +130,72 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
             ) {
-                Text(
-                    text = selectedGroup.animeTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                selectedGroup.metadata?.synopsis?.takeIf { it.isNotBlank() }?.let { synopsis ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = synopsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
+                // Header with Anime Poster + Title + Stats + Synopsis
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    PosterImage(
+                        posterUrl = selectedGroup.metadata?.posterUrl,
+                        contentDescription = selectedGroup.animeTitle,
+                        modifier = Modifier
+                            .size(width = 86.dp, height = 124.dp)
+                            .clip(RoundedCornerShape(12.dp)),
                     )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selectedGroup.animeTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PillBadge(
+                                text = formatEpisodeBadge(selectedGroup.episodeCount, selectedGroup.fileCount),
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            selectedGroup.metadata?.score?.let { score ->
+                                PillBadge(
+                                    text = "★ ${String.format(Locale.US, "%.1f", score)}",
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        selectedGroup.metadata?.synopsis?.takeIf { it.isNotBlank() }?.let { synopsis ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = synopsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(10.dp))
+
                 LazyColumn(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(selectedGroup.files, key = { it.id }) { file ->
-                        EpisodeFileCard(
-                            file = file,
+                    items(selectedGroup.episodes, key = { it.groupKey }) { episode ->
+                        GroupedEpisodeCard(
+                            episode = episode,
                             showAnimeTitle = false,
-                            onDownload = { onDownload(file) },
-                            onCancelDownload = { onCancelDownload(file) },
-                            onPlayBuiltIn = { onPlayBuiltIn(file) },
-                            onOpenExternal = { onOpenExternal(file) },
+                            showPosterThumbnail = false,
+                            onDownload = onDownload,
+                            onCancelDownload = onCancelDownload,
+                            onPlayBuiltIn = onPlayBuiltIn,
+                            onOpenExternal = onOpenExternal,
                         )
                     }
                 }
@@ -159,7 +205,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun AnimeLibraryCard(
+private fun AnimePosterGridCard(
     group: AnimeGroupUi,
     onClick: () -> Unit,
 ) {
@@ -170,79 +216,86 @@ private fun AnimeLibraryCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(14.dp),
     ) {
-        Row(modifier = Modifier.padding(12.dp)) {
-            val posterUrl = group.metadata?.posterUrl
-            if (!posterUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = posterUrl,
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.70f)
+                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+            ) {
+                PosterImage(
+                    posterUrl = group.metadata?.posterUrl,
                     contentDescription = group.animeTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 78.dp, height = 112.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                    modifier = Modifier.fillMaxSize(),
                 )
-            } else {
+
+                // Subtle bottom scrim for clean contrast
                 Box(
                     modifier = Modifier
-                        .size(width = 78.dp, height = 112.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = group.animeTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                            )
+                        ),
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Top-left offline indicator
+                if (group.offlineCount > 0) {
                     PillBadge(
-                        text = "${group.files.size} files",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        text = "${group.offlineCount} offline",
+                        containerColor = Color(0xCC065F46),
+                        contentColor = Color(0xFFA7F3D0),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
                     )
-                    if (group.offlineCount > 0) {
-                        PillBadge(
-                            text = "${group.offlineCount} offline",
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                    group.metadata?.score?.let { score ->
-                        PillBadge(
-                            text = "★ $score",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                // Top-right score pill
+                group.metadata?.score?.let { score ->
+                    PillBadge(
+                        text = "★ ${String.format(Locale.US, "%.1f", score)}",
+                        containerColor = Color(0xCC0F172A),
+                        contentColor = Color(0xFFFDE047),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    )
+                }
 
+                // Bottom-left episode count pill
+                PillBadge(
+                    text = formatEpisodeBadge(group.episodeCount, group.fileCount),
+                    containerColor = Color(0xCC1E1B4B),
+                    contentColor = Color(0xFFE0E7FF),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+            ) {
                 Text(
-                    text = group.metadata?.synopsis?.takeIf { it.isNotBlank() }
-                        ?: "Tap untuk melihat daftar episode & download offline.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
+                    text = group.animeTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    minLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
+}
+
+private fun formatEpisodeBadge(episodeCount: Int, fileCount: Int): String {
+    val epWord = if (episodeCount == 1) "1 Episode" else "$episodeCount Eps"
+    return if (fileCount > episodeCount) "$epWord • $fileCount files" else epWord
 }

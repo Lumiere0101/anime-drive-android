@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,20 +21,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.ui.components.EmptyStateBox
-import com.lumiere.animedrive.ui.components.EpisodeFileCard
+import com.lumiere.animedrive.ui.components.GroupedEpisodeCard
+import com.lumiere.animedrive.ui.model.GroupedEpisode
 
 @Composable
 fun LatestScreen(
-    files: List<EpisodeFileEntity>,
+    episodes: List<GroupedEpisode>,
+    onRequestMetadata: (animeSlug: String, animeTitle: String) -> Unit,
     onDownload: (EpisodeFileEntity) -> Unit,
     onCancelDownload: (EpisodeFileEntity) -> Unit,
     onPlayBuiltIn: (EpisodeFileEntity) -> Unit,
     onOpenExternal: (EpisodeFileEntity) -> Unit,
 ) {
     var selectedRes by remember { mutableStateOf("ALL") }
-    val filtered = remember(files, selectedRes) {
-        if (selectedRes == "ALL") files
-        else files.filter { it.resolution.equals(selectedRes, ignoreCase = true) }
+
+    val countAll = episodes.size
+    val count1080 = remember(episodes) {
+        episodes.count { ep -> ep.files.any { it.resolution.equals("1080p", ignoreCase = true) } }
+    }
+    val count720 = remember(episodes) {
+        episodes.count { ep -> ep.files.any { it.resolution.equals("720p", ignoreCase = true) } }
+    }
+
+    val filtered = remember(episodes, selectedRes) {
+        if (selectedRes == "ALL") {
+            episodes
+        } else {
+            episodes.mapNotNull { ep ->
+                val matchingFiles = ep.files.filter { it.resolution.equals(selectedRes, ignoreCase = true) }
+                if (matchingFiles.isEmpty()) null else ep.copy(files = matchingFiles)
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -43,19 +61,27 @@ fun LatestScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("ALL", "1080p", "720p").forEach { res ->
-                FilterChip(
-                    selected = selectedRes == res,
-                    onClick = { selectedRes = res },
-                    label = { Text(if (res == "ALL") "All (${files.size})" else res) },
-                )
-            }
+            FilterChip(
+                selected = selectedRes == "ALL",
+                onClick = { selectedRes = "ALL" },
+                label = { Text("All ($countAll)") },
+            )
+            FilterChip(
+                selected = selectedRes == "1080p",
+                onClick = { selectedRes = "1080p" },
+                label = { Text("1080p ($count1080)") },
+            )
+            FilterChip(
+                selected = selectedRes == "720p",
+                onClick = { selectedRes = "720p" },
+                label = { Text("720p ($count720)") },
+            )
         }
 
         if (filtered.isEmpty()) {
             EmptyStateBox(
                 title = "Belum ada episode terbaru (7 hari)",
-                subtitle = "Buka tab Status untuk login Google Drive lalu tekan Sync Catalog.",
+                subtitle = "Buka tab Status untuk sync katalog Google Drive.",
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -64,13 +90,20 @@ fun LatestScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(filtered, key = { it.id }) { file ->
-                    EpisodeFileCard(
-                        file = file,
-                        onDownload = { onDownload(file) },
-                        onCancelDownload = { onCancelDownload(file) },
-                        onPlayBuiltIn = { onPlayBuiltIn(file) },
-                        onOpenExternal = { onOpenExternal(file) },
+                items(filtered, key = { it.groupKey }) { episode ->
+                    LaunchedEffect(episode.animeSlug, episode.posterUrl) {
+                        if (episode.posterUrl.isNullOrBlank()) {
+                            onRequestMetadata(episode.animeSlug, episode.animeTitle)
+                        }
+                    }
+                    GroupedEpisodeCard(
+                        episode = episode,
+                        showAnimeTitle = true,
+                        showPosterThumbnail = true,
+                        onDownload = onDownload,
+                        onCancelDownload = onCancelDownload,
+                        onPlayBuiltIn = onPlayBuiltIn,
+                        onOpenExternal = onOpenExternal,
                     )
                 }
             }

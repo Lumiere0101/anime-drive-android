@@ -70,7 +70,7 @@ private fun AnimeDriveRoot(
     val context = LocalContext.current
     val settings by vm.settings.collectAsState()
     val oauthCredentials by vm.oauthCredentials.collectAsState()
-    val latestFiles by vm.latestFiles.collectAsState()
+    val latestGroupedEpisodes by vm.latestGroupedEpisodes.collectAsState()
     val allFiles by vm.allFiles.collectAsState()
     val libraryGroups by vm.libraryGroups.collectAsState()
     val offlineFiles by vm.offlineFiles.collectAsState()
@@ -180,7 +180,8 @@ private fun AnimeDriveRoot(
             Box(modifier = Modifier.padding(innerPadding)) {
                 when (selectedTab) {
                     0 -> LatestScreen(
-                        files = latestFiles,
+                        episodes = latestGroupedEpisodes,
+                        onRequestMetadata = { slug, title -> vm.requestAnimeMetadata(slug, title) },
                         onDownload = vm::startDownload,
                         onCancelDownload = vm::cancelDownload,
                         onPlayBuiltIn = playBuiltIn,
@@ -188,7 +189,7 @@ private fun AnimeDriveRoot(
                     )
                     1 -> LibraryScreen(
                         groups = libraryGroups,
-                        onRequestMetadata = vm::requestJikanMetadata,
+                        onRequestMetadata = { slug, title -> vm.requestAnimeMetadata(slug, title) },
                         onDownload = vm::startDownload,
                         onCancelDownload = vm::cancelDownload,
                         onPlayBuiltIn = playBuiltIn,

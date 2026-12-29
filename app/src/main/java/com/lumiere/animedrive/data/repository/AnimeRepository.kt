@@ -16,9 +16,11 @@ import com.lumiere.animedrive.data.local.SyncStatusEntity
 import com.lumiere.animedrive.data.model.DownloadHistoryDto
 import com.lumiere.animedrive.data.model.LastRunDto
 import com.lumiere.animedrive.data.prefs.SettingsRepository
+import com.lumiere.animedrive.data.remote.AniListApiClient
 import com.lumiere.animedrive.data.remote.DriveApiClient
 import com.lumiere.animedrive.data.remote.GoogleDriveAuthManager
 import com.lumiere.animedrive.data.remote.JikanApiClient
+import com.lumiere.animedrive.data.remote.TitleNormalizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -27,6 +29,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class AnimeRepository(
@@ -35,11 +38,13 @@ class AnimeRepository(
     private val settingsRepository: SettingsRepository,
     private val authManager: GoogleDriveAuthManager,
     private val driveApiClient: DriveApiClient,
+    private val aniListApiClient: AniListApiClient,
     private val jikanApiClient: JikanApiClient,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
-    private val jikanMutex = Mutex()
-    private var lastJikanRequestMs = 0L
+    private val metadataMutex = Mutex()
+    private var lastMetadataRequestMs = 0L
+    private val failedAttemptCooldownMs = ConcurrentHashMap<String, Long>()
 
     fun observeAllFiles(): Flow<List<EpisodeFileEntity>> = database.episodeFileDao().observeAll()
 
@@ -120,46 +125,110 @@ class AnimeRepository(
     }
 
     /**
-     * Fetch & cache Jikan poster/synopsis in Room DB with polite throttling (450ms)
-     * so Jikan's 3 req/sec rate limit is respected.
+     * Fetch & cache anime poster/synopsis in Room DB using AniList GraphQL (primary)
+     * with Jikan v4 fallback and title normalization.
+     * Never permanently caches null/empty posterUrl so transient failures auto-retry.
      */
-    suspend fun ensureAnimeMetadataCached(animeSlug: String, animeTitle: String) {
-        val cached = database.animeMetadataDao().getBySlug(animeSlug)
+    suspend fun ensureAnimeMetadataCached(
+        animeSlug: String,
+        animeTitle: String,
+        forceRetry: Boolean = false,
+    ) {
         val cacheTtlMs = TimeUnit.DAYS.toMillis(14)
-        if (cached != null && (System.currentTimeMillis() - cached.fetchedAtEpochMs) < cacheTtlMs) {
+        val retryCooldownMs = TimeUnit.SECONDS.toMillis(45)
+        val now = System.currentTimeMillis()
+
+        val cached = database.animeMetadataDao().getBySlug(animeSlug)
+        if (cached != null && !cached.posterUrl.isNullOrBlank() && (now - cached.fetchedAtEpochMs) < cacheTtlMs) {
             return
         }
 
-        jikanMutex.withLock {
-            // Double-check after acquiring lock
+        if (!forceRetry) {
+            val lastFailed = failedAttemptCooldownMs[animeSlug] ?: 0L
+            if ((now - lastFailed) < retryCooldownMs) {
+                return
+            }
+        }
+
+        metadataMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
             val rechecked = database.animeMetadataDao().getBySlug(animeSlug)
-            if (rechecked != null && (System.currentTimeMillis() - rechecked.fetchedAtEpochMs) < cacheTtlMs) {
+            if (rechecked != null && !rechecked.posterUrl.isNullOrBlank() && (lockedNow - rechecked.fetchedAtEpochMs) < cacheTtlMs) {
                 return
             }
 
-            val elapsed = System.currentTimeMillis() - lastJikanRequestMs
-            if (elapsed < 450L) {
-                delay(450L - elapsed)
+            if (!forceRetry) {
+                val lastFailed = failedAttemptCooldownMs[animeSlug] ?: 0L
+                if ((lockedNow - lastFailed) < retryCooldownMs) {
+                    return
+                }
             }
-            lastJikanRequestMs = System.currentTimeMillis()
 
-            val result = jikanApiClient.searchTopAnime(animeTitle)
-            if (result != null) {
+            val candidates = TitleNormalizer.buildSearchCandidates(animeTitle)
+            if (candidates.isEmpty()) return
+
+            var resolvedPoster: String? = null
+            var resolvedSynopsis: String? = null
+            var resolvedScore: Double? = null
+            var resolvedEpisodes: Int? = null
+
+            // 1. Primary: AniList GraphQL API (fast, high-res coverImage, forgiving search)
+            for (query in candidates) {
+                throttleMetadataRequest(minIntervalMs = 300L)
+                val aniList = aniListApiClient.searchTopAnime(query)
+                if (aniList != null && !aniList.posterUrl.isNullOrBlank()) {
+                    resolvedPoster = aniList.posterUrl
+                    resolvedSynopsis = aniList.synopsis
+                    resolvedScore = aniList.score
+                    resolvedEpisodes = aniList.episodesCount
+                    break
+                }
+            }
+
+            // 2. Fallback: Jikan API v4 if AniList did not return a poster
+            if (resolvedPoster.isNullOrBlank()) {
+                for (query in candidates) {
+                    throttleMetadataRequest(minIntervalMs = 450L)
+                    val jikan = jikanApiClient.searchTopAnime(query)
+                    val poster = jikan?.images?.webp?.largeImageUrl
+                        ?: jikan?.images?.jpg?.largeImageUrl
+                        ?: jikan?.images?.jpg?.imageUrl
+                    if (!poster.isNullOrBlank()) {
+                        resolvedPoster = poster
+                        resolvedSynopsis = jikan?.synopsis
+                        resolvedScore = jikan?.score
+                        resolvedEpisodes = jikan?.episodes
+                        break
+                    }
+                }
+            }
+
+            if (!resolvedPoster.isNullOrBlank()) {
+                failedAttemptCooldownMs.remove(animeSlug)
                 database.animeMetadataDao().upsert(
                     AnimeMetadataEntity(
                         animeSlug = animeSlug,
                         animeTitle = animeTitle,
-                        posterUrl = result.images?.webp?.largeImageUrl
-                            ?: result.images?.jpg?.largeImageUrl
-                            ?: result.images?.jpg?.imageUrl,
-                        synopsis = result.synopsis,
-                        score = result.score,
-                        episodesCount = result.episodes,
+                        posterUrl = resolvedPoster,
+                        synopsis = resolvedSynopsis,
+                        score = resolvedScore,
+                        episodesCount = resolvedEpisodes,
                         fetchedAtEpochMs = System.currentTimeMillis(),
                     )
                 )
+            } else {
+                // Do NOT cache posterUrl = null permanently; allow retry after short cooldown
+                failedAttemptCooldownMs[animeSlug] = System.currentTimeMillis()
             }
         }
+    }
+
+    private suspend fun throttleMetadataRequest(minIntervalMs: Long) {
+        val elapsed = System.currentTimeMillis() - lastMetadataRequestMs
+        if (elapsed < minIntervalMs) {
+            delay(minIntervalMs - elapsed)
+        }
+        lastMetadataRequestMs = System.currentTimeMillis()
     }
 
     fun enqueueDownload(episodeFile: EpisodeFileEntity) {

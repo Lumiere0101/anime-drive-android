@@ -7,6 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.lumiere.animedrive.data.local.AppDatabase
 import com.lumiere.animedrive.data.prefs.SettingsRepository
+import com.lumiere.animedrive.data.remote.AniListApiClient
 import com.lumiere.animedrive.data.remote.DriveApiClient
 import com.lumiere.animedrive.data.remote.GoogleDriveAuthManager
 import com.lumiere.animedrive.data.remote.JikanApiClient
@@ -35,6 +36,9 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
     lateinit var driveApiClient: DriveApiClient
         private set
 
+    lateinit var aniListApiClient: AniListApiClient
+        private set
+
     lateinit var jikanApiClient: JikanApiClient
         private set
 
@@ -60,6 +64,7 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
         settingsRepository = SettingsRepository(this)
         authManager = GoogleDriveAuthManager(this, settingsRepository, apiHttpClient)
         driveApiClient = DriveApiClient(apiHttpClient)
+        aniListApiClient = AniListApiClient(apiHttpClient)
         jikanApiClient = JikanApiClient(apiHttpClient)
         repository = AnimeRepository(
             context = this,
@@ -67,12 +72,14 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
             settingsRepository = settingsRepository,
             authManager = authManager,
             driveApiClient = driveApiClient,
+            aniListApiClient = aniListApiClient,
             jikanApiClient = jikanApiClient,
         )
     }
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .okHttpClient(apiHttpClient)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.20)

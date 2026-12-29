@@ -7,11 +7,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lumiere.animedrive.AnimeDriveApp
 import com.lumiere.animedrive.data.local.AnimeMetadataEntity
+import com.lumiere.animedrive.data.local.DownloadStatus
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.data.local.SyncStatusEntity
 import com.lumiere.animedrive.data.prefs.AppSettings
 import com.lumiere.animedrive.data.prefs.OAuthCredentials
 import com.lumiere.animedrive.data.remote.DriveAuthOutcome
+import com.lumiere.animedrive.ui.model.EpisodeGrouper
+import com.lumiere.animedrive.ui.model.EpisodeSortMode
+import com.lumiere.animedrive.ui.model.GroupedEpisode
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,10 +29,13 @@ import kotlinx.coroutines.launch
 data class AnimeGroupUi(
     val animeSlug: String,
     val animeTitle: String,
-    val files: List<EpisodeFileEntity>,
+    val episodes: List<GroupedEpisode>,
+    val fileCount: Int,
     val metadata: AnimeMetadataEntity?,
     val offlineCount: Int,
-)
+) {
+    val episodeCount: Int get() = episodes.size
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as AnimeDriveApp
@@ -42,11 +49,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val oauthCredentials: StateFlow<OAuthCredentials?> = authManager.oauthCredentialsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val latestFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeLatest7Days()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     val allFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeAllFiles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val latestGroupedEpisodes: StateFlow<List<GroupedEpisode>> = combine(
+        repository.observeLatest7Days(),
+        repository.observeAnimeMetadata(),
+    ) { files, metadataList ->
+        val metaBySlug = metadataList.associateBy { it.animeSlug }
+        EpisodeGrouper.groupEpisodes(
+            files = files,
+            metadataBySlug = metaBySlug,
+            sortMode = EpisodeSortMode.LATEST_DESC,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val offlineFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeOfflineFiles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -59,17 +75,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.observeAnimeMetadata(),
     ) { files, metadataList ->
         val metaBySlug = metadataList.associateBy { it.animeSlug }
-        files.groupBy { it.animeSlug }
-            .map { (slug, groupFiles) ->
-                val sortedFiles = groupFiles.sortedWith(
-                    compareBy<EpisodeFileEntity>({ it.episodeNum == null }, { it.episodeNum ?: 0.0 }, { it.resolution })
+        files.groupBy { it.anime.trim().lowercase() }
+            .values
+            .map { groupFiles ->
+                val representative = groupFiles.first()
+                val slug = representative.animeSlug
+                val title = representative.anime
+                val meta = groupFiles.firstNotNullOfOrNull { metaBySlug[it.animeSlug] }
+                val groupedEps = EpisodeGrouper.groupEpisodes(
+                    files = groupFiles,
+                    metadataBySlug = metaBySlug,
+                    sortMode = EpisodeSortMode.EPISODE_DESC,
                 )
                 AnimeGroupUi(
                     animeSlug = slug,
-                    animeTitle = sortedFiles.firstOrNull()?.anime ?: slug,
-                    files = sortedFiles,
-                    metadata = metaBySlug[slug],
-                    offlineCount = sortedFiles.count { it.downloadStatus == "OFFLINE_READY" },
+                    animeTitle = title,
+                    episodes = groupedEps,
+                    fileCount = groupFiles.size,
+                    metadata = meta,
+                    offlineCount = groupFiles.count { it.downloadStatus == DownloadStatus.OFFLINE_READY },
                 )
             }
             .sortedBy { it.animeTitle.lowercase() }
@@ -101,9 +125,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestJikanMetadata(animeSlug: String, animeTitle: String) {
+    fun requestAnimeMetadata(animeSlug: String, animeTitle: String, forceRetry: Boolean = false) {
         viewModelScope.launch {
-            repository.ensureAnimeMetadataCached(animeSlug, animeTitle)
+            repository.ensureAnimeMetadataCached(
+                animeSlug = animeSlug,
+                animeTitle = animeTitle,
+                forceRetry = forceRetry,
+            )
         }
     }
 
@@ -114,7 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelDownload(file: EpisodeFileEntity) {
         repository.cancelDownload(file.id)
-        _messages.tryEmit("Download dibatalkan: ${file.episodeLabel}")
+        _messages.tryEmit("Download dibatalkan: ${file.episodeLabel} [${file.resolution}]")
     }
 
     fun deleteLocalFile(file: EpisodeFileEntity) {
