@@ -1,0 +1,141 @@
+package com.lumiere.animedrive.ui
+
+import android.app.Application
+import android.content.Intent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.lumiere.animedrive.AnimeDriveApp
+import com.lumiere.animedrive.data.local.AnimeMetadataEntity
+import com.lumiere.animedrive.data.local.EpisodeFileEntity
+import com.lumiere.animedrive.data.local.SyncStatusEntity
+import com.lumiere.animedrive.data.prefs.AppSettings
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class AnimeGroupUi(
+    val animeSlug: String,
+    val animeTitle: String,
+    val files: List<EpisodeFileEntity>,
+    val metadata: AnimeMetadataEntity?,
+    val offlineCount: Int,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as AnimeDriveApp
+    private val repository = app.repository
+    private val settingsRepository = app.settingsRepository
+    val authManager = app.authManager
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+    val latestFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeLatest7Days()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val allFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeAllFiles()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val offlineFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeOfflineFiles()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val syncStatus: StateFlow<SyncStatusEntity?> = repository.observeSyncStatus()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val libraryGroups: StateFlow<List<AnimeGroupUi>> = combine(
+        repository.observeAllFiles(),
+        repository.observeAnimeMetadata(),
+    ) { files, metadataList ->
+        val metaBySlug = metadataList.associateBy { it.animeSlug }
+        files.groupBy { it.animeSlug }
+            .map { (slug, groupFiles) ->
+                val sortedFiles = groupFiles.sortedWith(
+                    compareBy<EpisodeFileEntity>({ it.episodeNum == null }, { it.episodeNum ?: 0.0 }, { it.resolution })
+                )
+                AnimeGroupUi(
+                    animeSlug = slug,
+                    animeTitle = sortedFiles.firstOrNull()?.anime ?: slug,
+                    files = sortedFiles,
+                    metadata = metaBySlug[slug],
+                    offlineCount = sortedFiles.count { it.downloadStatus == "OFFLINE_READY" },
+                )
+            }
+            .sortedBy { it.animeTitle.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages = _messages.asSharedFlow()
+
+    fun syncCatalog() {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val result = repository.syncCatalogFromDrive()
+            _isSyncing.value = false
+            result.onSuccess { count ->
+                _messages.tryEmit("Sync berhasil: $count file tersimpan di katalog offline")
+            }.onFailure { err ->
+                _messages.tryEmit("Sync gagal: ${err.message ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun requestJikanMetadata(animeSlug: String, animeTitle: String) {
+        viewModelScope.launch {
+            repository.ensureAnimeMetadataCached(animeSlug, animeTitle)
+        }
+    }
+
+    fun startDownload(file: EpisodeFileEntity) {
+        repository.enqueueDownload(file)
+        _messages.tryEmit("Mulai download: ${file.anime} ${file.episodeLabel} [${file.resolution}]")
+    }
+
+    fun cancelDownload(file: EpisodeFileEntity) {
+        repository.cancelDownload(file.id)
+        _messages.tryEmit("Download dibatalkan: ${file.episodeLabel}")
+    }
+
+    fun deleteLocalFile(file: EpisodeFileEntity) {
+        viewModelScope.launch {
+            repository.deleteLocalFile(file)
+            _messages.tryEmit("File lokal dihapus: ${file.filename}")
+        }
+    }
+
+    fun updateDriveSettings(folderName: String, folderIdOverride: String, manualAccessToken: String) {
+        viewModelScope.launch {
+            settingsRepository.updateDriveConfig(folderName, folderIdOverride, manualAccessToken)
+            _messages.tryEmit("Konfigurasi Drive tersimpan")
+        }
+    }
+
+    fun handleGoogleSignInResult(data: Intent?) {
+        viewModelScope.launch {
+            authManager.handleSignInResult(data)
+                .onSuccess { email ->
+                    _messages.tryEmit("Signed in sebagai $email")
+                    syncCatalog()
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Google Sign-In gagal: ${err.message ?: "Cek SHA-1 OAuth Client"}")
+                }
+        }
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            authManager.signOut()
+            _messages.tryEmit("Signed out dari Google Drive")
+        }
+    }
+}

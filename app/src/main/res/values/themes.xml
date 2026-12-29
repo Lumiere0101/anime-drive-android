@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AnimeDrive" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF0E1117</item>
+        <item name="android:navigationBarColor">#FF0E1117</item>
+        <item name="android:windowBackground">#FF0E1117</item>
+    </style>
+
+    <style name="Theme.AnimeDrive.Player" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF000000</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>
