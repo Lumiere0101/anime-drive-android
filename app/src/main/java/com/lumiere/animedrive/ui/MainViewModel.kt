@@ -2,6 +2,7 @@ package com.lumiere.animedrive.ui
 
 import android.app.Application
 import android.content.Intent
+import android.content.IntentSender
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lumiere.animedrive.AnimeDriveApp
@@ -9,6 +10,7 @@ import com.lumiere.animedrive.data.local.AnimeMetadataEntity
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.data.local.SyncStatusEntity
 import com.lumiere.animedrive.data.prefs.AppSettings
+import com.lumiere.animedrive.data.remote.DriveAuthOutcome
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,6 +77,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
+    private val _authResolutionIntents = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
+    val authResolutionIntents = _authResolutionIntents.asSharedFlow()
+
     fun syncCatalog() {
         if (_isSyncing.value) return
         viewModelScope.launch {
@@ -119,17 +124,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun handleGoogleSignInResult(data: Intent?) {
+    fun startGoogleDriveAuthorization() {
         viewModelScope.launch {
-            authManager.handleSignInResult(data)
-                .onSuccess { email ->
-                    _messages.tryEmit("Signed in sebagai $email")
+            authManager.authorizeDrive()
+                .onSuccess { outcome ->
+                    when (outcome) {
+                        is DriveAuthOutcome.Authorized -> {
+                            _messages.tryEmit("Terhubung: ${outcome.accountLabel}")
+                            syncCatalog()
+                        }
+                        is DriveAuthOutcome.NeedsResolution -> {
+                            _authResolutionIntents.tryEmit(outcome.intentSender)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Google Authorization gagal: ${err.message ?: "Cek SHA-1 & Package Name"}")
+                }
+        }
+    }
+
+    fun handleGoogleAuthorizationResult(data: Intent?) {
+        viewModelScope.launch {
+            authManager.handleAuthorizationIntent(data)
+                .onSuccess { label ->
+                    _messages.tryEmit("Terhubung: $label")
                     syncCatalog()
                 }
                 .onFailure { err ->
-                    _messages.tryEmit("Google Sign-In gagal: ${err.message ?: "Cek SHA-1 OAuth Client"}")
+                    _messages.tryEmit("Google Authorization gagal: ${err.message ?: "Cek SHA-1 & Test User"}")
                 }
         }
+    }
+
+    fun notifyMessage(message: String) {
+        _messages.tryEmit(message)
     }
 
     fun signOutGoogle() {

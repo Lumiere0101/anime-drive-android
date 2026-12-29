@@ -2,17 +2,23 @@ package com.lumiere.animedrive.data.remote
 
 import android.content.Context
 import android.content.Intent
-import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.auth.api.signin.GoogleSignInClient
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import android.content.IntentSender
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import com.lumiere.animedrive.data.prefs.SettingsRepository
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
 
+sealed class DriveAuthOutcome {
+    data class Authorized(val accessToken: String, val accountLabel: String) : DriveAuthOutcome()
+    data class NeedsResolution(val intentSender: IntentSender) : DriveAuthOutcome()
+}
+
+/**
+ * Modern Google Play Services AuthorizationClient (Identity API) for Google Drive API v3.
+ * Replaces deprecated GoogleSignIn and directly requests an OAuth 2.0 access token
+ * for drive.readonly using the Android OAuth Client ID (Package Name + SHA-1).
+ */
 class GoogleDriveAuthManager(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
@@ -21,31 +27,52 @@ class GoogleDriveAuthManager(
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
     }
 
-    private val signInClient: GoogleSignInClient by lazy {
-        val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(Scope(DRIVE_READONLY_SCOPE))
+    @Volatile
+    private var cachedAccessToken: String? = null
+
+    private fun buildAuthorizationRequest(): AuthorizationRequest {
+        return AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_READONLY_SCOPE)))
             .build()
-        GoogleSignIn.getClient(context, options)
     }
 
-    fun getSignInIntent(): Intent = signInClient.signInIntent
+    suspend fun authorizeDrive(): Result<DriveAuthOutcome> = runCatching {
+        val result = Identity.getAuthorizationClient(context)
+            .authorize(buildAuthorizationRequest())
+            .await()
 
-    fun getLastSignedInAccount(): GoogleSignInAccount? {
-        return GoogleSignIn.getLastSignedInAccount(context)
-    }
-
-    suspend fun handleSignInResult(data: Intent?): Result<String> {
-        return runCatching {
-            val account = GoogleSignIn.getSignedInAccountFromIntent(data).await()
-            val email = account.email ?: "Signed-in Google Account"
-            settingsRepository.setSignedInEmail(email)
-            email
+        if (result.hasResolution()) {
+            val pendingIntent = result.pendingIntent
+                ?: throw IllegalStateException("Google Authorization memerlukan consent tetapi PendingIntent kosong.")
+            DriveAuthOutcome.NeedsResolution(pendingIntent.intentSender)
+        } else {
+            val token = result.accessToken
+                ?: throw IllegalStateException("Google Authorization berhasil tetapi access token kosong.")
+            cachedAccessToken = token
+            val label = result.toGoogleSignInAccount()?.email
+                ?.takeIf { it.isNotBlank() }
+                ?: "Google Drive Authorized"
+            settingsRepository.setSignedInEmail(label)
+            DriveAuthOutcome.Authorized(accessToken = token, accountLabel = label)
         }
     }
 
+    suspend fun handleAuthorizationIntent(data: Intent?): Result<String> = runCatching {
+        val result = Identity.getAuthorizationClient(context)
+            .getAuthorizationResultFromIntent(data)
+        val token = result.accessToken
+            ?: throw IllegalStateException("Access token kosong dari hasil Google Authorization.")
+        cachedAccessToken = token
+        val label = result.toGoogleSignInAccount()?.email
+            ?.takeIf { it.isNotBlank() }
+            ?: "Google Drive Authorized"
+        settingsRepository.setSignedInEmail(label)
+        label
+    }
+
     suspend fun signOut() {
-        runCatching { signInClient.signOut().await() }
+        cachedAccessToken = null
+        runCatching { Identity.getSignInClient(context).signOut().await() }
         settingsRepository.setSignedInEmail("")
     }
 
@@ -55,13 +82,23 @@ class GoogleDriveAuthManager(
             return settings.manualAccessToken
         }
 
-        val account = getLastSignedInAccount()?.account
-            ?: throw IllegalStateException(
-                "Belum login Google Drive. Silakan Sign-In di tab Status atau isi Access Token di Settings."
-            )
+        // Request a fresh token silently via Play Services AuthorizationClient
+        val silent = runCatching {
+            Identity.getAuthorizationClient(context)
+                .authorize(buildAuthorizationRequest())
+                .await()
+        }.getOrNull()
 
-        return withContext(Dispatchers.IO) {
-            GoogleAuthUtil.getToken(context, account, "oauth2:$DRIVE_READONLY_SCOPE")
+        if (silent != null && !silent.hasResolution() && !silent.accessToken.isNullOrBlank()) {
+            val token = silent.accessToken!!
+            cachedAccessToken = token
+            return token
         }
+
+        cachedAccessToken?.takeIf { it.isNotBlank() }?.let { return it }
+
+        throw IllegalStateException(
+            "Belum terhubung ke Google Drive. Silakan tekan 'Authorize Google Drive' di tab Status atau isi Access Token di Settings."
+        )
     }
 }

@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -78,10 +79,10 @@ private fun AnimeDriveRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    val signInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
+    val authResolutionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        vm.handleGoogleSignInResult(result.data)
+        vm.handleGoogleAuthorizationResult(result.data)
     }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -91,6 +92,12 @@ private fun AnimeDriveRoot(
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.authResolutionIntents.collect { intentSender ->
+            authResolutionLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
         }
     }
 
@@ -197,9 +204,10 @@ private fun AnimeDriveRoot(
                         isSyncing = isSyncing,
                         totalCatalogFiles = allFiles.size,
                         onSyncCatalog = vm::syncCatalog,
-                        onSignInGoogle = { signInLauncher.launch(vm.authManager.getSignInIntent()) },
+                        onSignInGoogle = vm::startGoogleDriveAuthorization,
                         onSignOutGoogle = vm::signOutGoogle,
                         onSaveDriveSettings = vm::updateDriveSettings,
+                        onCopiedMessage = vm::notifyMessage,
                     )
                 }
             }

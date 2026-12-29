@@ -15,9 +15,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.lumiere.animedrive.util.AppDiagnostics
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,7 +59,12 @@ fun StatusScreen(
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSaveDriveSettings: (folderName: String, folderId: String, manualToken: String) -> Unit,
+    onCopiedMessage: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val diagnostics = remember(context) { AppDiagnostics.collect(context) }
+
     var folderName by remember(settings.driveFolderName) { mutableStateOf(settings.driveFolderName) }
     var folderId by remember(settings.driveFolderIdOverride) { mutableStateOf(settings.driveFolderIdOverride) }
     var manualToken by remember(settings.manualAccessToken) { mutableStateOf(settings.manualAccessToken) }
@@ -178,7 +188,7 @@ fun StatusScreen(
                     Button(onClick = onSignInGoogle) {
                         Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (settings.signedInEmail.isNotBlank()) "Switch Account" else "Sign in with Google")
+                        Text(if (settings.signedInEmail.isNotBlank()) "Re-authorize Drive" else "Authorize Google Drive")
                     }
                     if (settings.signedInEmail.isNotBlank()) {
                         OutlinedButton(onClick = onSignOutGoogle) {
@@ -259,6 +269,56 @@ fun StatusScreen(
                     fontFamily = FontFamily.Default,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        // 4. App & Runtime Signing Diagnostics Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "App & Signing Diagnostics",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                StatusRow("Package Name", diagnostics.packageName)
+                StatusRow(
+                    "Version / Build",
+                    "${diagnostics.versionName} (${diagnostics.versionCode}) · ${diagnostics.buildType}",
+                )
+                HorizontalDivider()
+                Text(
+                    text = "Runtime SHA-1 (PackageManager)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = diagnostics.runtimeSha1,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                )
+                OutlinedButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(diagnostics.runtimeSha1))
+                        onCopiedMessage("Runtime SHA-1 disalin ke clipboard")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Copy Runtime SHA-1")
+                }
             }
         }
     }

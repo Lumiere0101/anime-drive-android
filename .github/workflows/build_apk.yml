@@ -59,6 +59,11 @@ jobs:
             export KEYSTORE_PATH="$PWD/release.keystore"
             ./gradlew assembleRelease --stacktrace
             rm -f release.keystore
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+            if [ -n "$APKSIGNER" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              echo "=== Verified Release APK Signing Certificate ==="
+              "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+            fi
           else
             echo "No release keystore secrets configured; skipping signed release APK."
           fi

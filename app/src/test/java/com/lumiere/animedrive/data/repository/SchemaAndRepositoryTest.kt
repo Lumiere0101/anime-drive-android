@@ -2,6 +2,7 @@ package com.lumiere.animedrive.data.repository
 
 import com.lumiere.animedrive.data.model.DownloadHistoryDto
 import com.lumiere.animedrive.data.model.LastRunDto
+import com.lumiere.animedrive.util.AppDiagnostics
 import com.lumiere.animedrive.util.Formatters
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -86,5 +87,11 @@ class SchemaAndRepositoryTest {
         assertEquals(4, lastRun.filesUploaded)
         assertEquals("10.00 GB", Formatters.formatBytes(lastRun.driveQuota?.free))
         assertEquals("5.00 GB", Formatters.formatBytes(lastRun.driveQuota?.used))
+    }
+
+    @Test
+    fun `formats runtime SHA-1 digest bytes as uppercase colon hex`() {
+        val sample = byteArrayOf(0x32, 0x43, 0x9D.toByte(), 0xBD.toByte(), 0x0A)
+        assertEquals("32:43:9D:BD:0A", AppDiagnostics.formatSha1Bytes(sample))
     }
 }
