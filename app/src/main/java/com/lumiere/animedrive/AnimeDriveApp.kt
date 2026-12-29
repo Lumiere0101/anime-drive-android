@@ -58,7 +58,7 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
 
         database = AppDatabase.getInstance(this)
         settingsRepository = SettingsRepository(this)
-        authManager = GoogleDriveAuthManager(this, settingsRepository)
+        authManager = GoogleDriveAuthManager(this, settingsRepository, apiHttpClient)
         driveApiClient = DriveApiClient(apiHttpClient)
         jikanApiClient = JikanApiClient(apiHttpClient)
         repository = AnimeRepository(

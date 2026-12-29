@@ -69,12 +69,14 @@ private fun AnimeDriveRoot(
 ) {
     val context = LocalContext.current
     val settings by vm.settings.collectAsState()
+    val oauthCredentials by vm.oauthCredentials.collectAsState()
     val latestFiles by vm.latestFiles.collectAsState()
     val allFiles by vm.allFiles.collectAsState()
     val libraryGroups by vm.libraryGroups.collectAsState()
     val offlineFiles by vm.offlineFiles.collectAsState()
     val syncStatus by vm.syncStatus.collectAsState()
     val isSyncing by vm.isSyncing.collectAsState()
+    val isImportingOAuth by vm.isImportingOAuth.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -201,9 +203,13 @@ private fun AnimeDriveRoot(
                     else -> StatusScreen(
                         syncStatus = syncStatus,
                         settings = settings,
+                        oauthCredentials = oauthCredentials,
                         isSyncing = isSyncing,
+                        isImportingOAuth = isImportingOAuth,
                         totalCatalogFiles = allFiles.size,
                         onSyncCatalog = vm::syncCatalog,
+                        onImportOAuthAndSync = vm::importOAuthAndSync,
+                        onClearOAuth = vm::clearImportedOAuth,
                         onSignInGoogle = vm::startGoogleDriveAuthorization,
                         onSignOutGoogle = vm::signOutGoogle,
                         onSaveDriveSettings = vm::updateDriveSettings,

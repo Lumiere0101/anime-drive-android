@@ -2,6 +2,7 @@ package com.lumiere.animedrive.data.download
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -18,6 +19,7 @@ data class DownloadResult(
  * Resumable HTTP downloader with:
  * - 128 KB streaming buffer
  * - Safe HTTP Range resume (distinguishing 206 Partial Content vs 200 OK vs 416)
+ * - Automatic 1x retry on HTTP 401 via [refreshAccessToken]
  * - Atomic rename from `<filename>.part` -> `<filename>`
  */
 class ResumableFileDownloader(
@@ -33,6 +35,7 @@ class ResumableFileDownloader(
         destFile: File,
         accessToken: String?,
         expectedSizeBytes: Long = -1L,
+        refreshAccessToken: (() -> String?)? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): DownloadResult {
         destFile.parentFile?.mkdirs()
@@ -45,15 +48,34 @@ class ResumableFileDownloader(
             existingBytes = 0L
         }
 
-        val requestBuilder = Request.Builder().url(url).get()
-        if (!accessToken.isNullOrBlank()) {
-            requestBuilder.header("Authorization", "Bearer $accessToken")
-        }
-        if (existingBytes > 0L) {
-            requestBuilder.header("Range", "bytes=$existingBytes-")
+        var currentToken = accessToken
+        var authRetried = false
+
+        fun executeRequest(rangeStart: Long): Response {
+            while (true) {
+                val builder = Request.Builder().url(url).get()
+                if (!currentToken.isNullOrBlank()) {
+                    builder.header("Authorization", "Bearer $currentToken")
+                }
+                if (rangeStart > 0L) {
+                    builder.header("Range", "bytes=$rangeStart-")
+                }
+                val resp = httpClient.newCall(builder.build()).execute()
+                if (resp.code == 401 && !authRetried && refreshAccessToken != null) {
+                    resp.close()
+                    authRetried = true
+                    val refreshed = refreshAccessToken.invoke()
+                    if (!refreshed.isNullOrBlank()) {
+                        currentToken = refreshed
+                        continue
+                    }
+                    throw IOException("Download failed with HTTP 401: token refresh returned empty token")
+                }
+                return resp
+            }
         }
 
-        var response = httpClient.newCall(requestBuilder.build()).execute()
+        var response = executeRequest(existingBytes)
 
         // Handle 416 Range Not Satisfiable (e.g., part file already complete or server size changed)
         if (response.code == 416) {
@@ -65,11 +87,7 @@ class ResumableFileDownloader(
             }
             partFile.delete()
             existingBytes = 0L
-            val retryBuilder = Request.Builder().url(url).get()
-            if (!accessToken.isNullOrBlank()) {
-                retryBuilder.header("Authorization", "Bearer $accessToken")
-            }
-            response = httpClient.newCall(retryBuilder.build()).execute()
+            response = executeRequest(0L)
         }
 
         response.use { resp ->

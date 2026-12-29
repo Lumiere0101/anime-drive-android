@@ -10,6 +10,7 @@ import com.lumiere.animedrive.data.local.AnimeMetadataEntity
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.data.local.SyncStatusEntity
 import com.lumiere.animedrive.data.prefs.AppSettings
+import com.lumiere.animedrive.data.prefs.OAuthCredentials
 import com.lumiere.animedrive.data.remote.DriveAuthOutcome
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+    val oauthCredentials: StateFlow<OAuthCredentials?> = authManager.oauthCredentialsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val latestFiles: StateFlow<List<EpisodeFileEntity>> = repository.observeLatest7Days()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -73,6 +77,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _isImportingOAuth = MutableStateFlow(false)
+    val isImportingOAuth: StateFlow<Boolean> = _isImportingOAuth.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
@@ -121,6 +128,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.updateDriveConfig(folderName, folderIdOverride, manualAccessToken)
             _messages.tryEmit("Konfigurasi Drive tersimpan")
+        }
+    }
+
+    fun importOAuthAndSync(rawSnippet: String, onSuccessClearInput: () -> Unit) {
+        if (_isImportingOAuth.value) return
+        viewModelScope.launch {
+            _isImportingOAuth.value = true
+            val result = authManager.importOAuthConfig(rawSnippet)
+            _isImportingOAuth.value = false
+            result.onSuccess {
+                onSuccessClearInput()
+                _messages.tryEmit("OAuth Refresh Token tersimpan terenkripsi! Menguji sync Drive...")
+                syncCatalog()
+            }.onFailure { err ->
+                _messages.tryEmit("Import gagal: ${err.message ?: "Format tidak dikenali"}")
+            }
+        }
+    }
+
+    fun clearImportedOAuth() {
+        viewModelScope.launch {
+            authManager.clearImportedOAuth()
+            _messages.tryEmit("OAuth Refresh Token dihapus dari perangkat")
         }
     }
 

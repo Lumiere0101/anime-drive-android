@@ -64,12 +64,14 @@ class EpisodeDownloadWorker(
         )
 
         return try {
-            val token = app.authManager.getAccessToken()
+            val tokenProvider: suspend (Boolean) -> String = { force ->
+                app.authManager.getValidAccessToken(forceRefresh = force)
+            }
             var driveFileId = record.driveFileId
             if (driveFileId.isNullOrBlank()) {
-                val rootId = app.repository.resolveRootFolderId(token)
+                val rootId = app.repository.resolveRootFolderId()
                 driveFileId = app.driveApiClient.resolvePathToFileId(
-                    accessToken = token,
+                    tokenProvider = tokenProvider,
                     rootFolderId = rootId,
                     relativeFolder = record.folder,
                     filename = record.filename,
@@ -83,6 +85,7 @@ class EpisodeDownloadWorker(
                 throw IllegalStateException("File tidak ditemukan di Google Drive (${record.folder}/${record.filename})")
             }
 
+            val token = app.authManager.getValidAccessToken(forceRefresh = false)
             val destFile = resolveOfflineFile(applicationContext, record.anime, record.filename)
             val downloadUrl = app.driveApiClient.buildMediaDownloadUrl(driveFileId)
             val downloader = ResumableFileDownloader(app.downloadHttpClient)
@@ -93,6 +96,9 @@ class EpisodeDownloadWorker(
                     destFile = destFile,
                     accessToken = token,
                     expectedSizeBytes = record.sizeBytes,
+                    refreshAccessToken = {
+                        runBlocking { app.authManager.getValidAccessToken(forceRefresh = true) }
+                    },
                     onProgress = { downloaded, total ->
                         val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else 0
                         runBlocking {

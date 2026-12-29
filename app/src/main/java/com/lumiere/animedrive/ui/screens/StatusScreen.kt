@@ -16,13 +16,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import com.lumiere.animedrive.data.prefs.OAuthCredentials
 import com.lumiere.animedrive.util.AppDiagnostics
+import java.time.Instant
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -53,9 +57,13 @@ import com.lumiere.animedrive.util.Formatters
 fun StatusScreen(
     syncStatus: SyncStatusEntity?,
     settings: AppSettings,
+    oauthCredentials: OAuthCredentials?,
     isSyncing: Boolean,
+    isImportingOAuth: Boolean,
     totalCatalogFiles: Int,
     onSyncCatalog: () -> Unit,
+    onImportOAuthAndSync: (rawSnippet: String, onSuccessClearInput: () -> Unit) -> Unit,
+    onClearOAuth: () -> Unit,
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSaveDriveSettings: (folderName: String, folderId: String, manualToken: String) -> Unit,
@@ -65,6 +73,7 @@ fun StatusScreen(
     val clipboardManager = LocalClipboardManager.current
     val diagnostics = remember(context) { AppDiagnostics.collect(context) }
 
+    var oauthImportInput by remember { mutableStateOf("") }
     var folderName by remember(settings.driveFolderName) { mutableStateOf(settings.driveFolderName) }
     var folderId by remember(settings.driveFolderIdOverride) { mutableStateOf(settings.driveFolderIdOverride) }
     var manualToken by remember(settings.manualAccessToken) { mutableStateOf(settings.manualAccessToken) }
@@ -161,7 +170,99 @@ fun StatusScreen(
             }
         }
 
-        // 2. Google Drive Connection Card
+        // 2. Primary Auth: Import rclone / OAuth Refresh Token (Auto-Refresh, no Play Services needed)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Import rclone / OAuth Refresh Token",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                val isOAuthReady = oauthCredentials?.isConfigured == true
+                if (isOAuthReady) {
+                    val expiryText = oauthCredentials?.expiresAtEpochMs
+                        ?.takeIf { it > 0L }
+                        ?.let { Formatters.formatWibTimestamp(Instant.ofEpochMilli(it).toString()) }
+                        ?: "Auto-refresh saat dibutuhkan"
+                    Text(
+                        text = "Status: Aktif (Terenkripsi di perangkat, auto-refresh otomatis tanpa Google Play Services)\nToken saat ini berlaku s/d: $expiryText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                } else {
+                    Text(
+                        text = "Tempelkan blok [gdrive] dari rclone.conf atau JSON {\"client_id\":\"...\",\"client_secret\":\"...\",\"refresh_token\":\"...\"} di bawah ini. Disimpan terenkripsi secara lokal dan diperbarui otomatis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = oauthImportInput,
+                    onValueChange = { oauthImportInput = it },
+                    label = { Text("Tempel rclone.conf [gdrive] atau JSON OAuth") },
+                    placeholder = {
+                        Text(
+                            "[gdrive]\nclient_id = ...\nclient_secret = ...\ntoken = {\"refresh_token\":\"...\"}",
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            onImportOAuthAndSync(oauthImportInput) {
+                                oauthImportInput = ""
+                            }
+                        },
+                        enabled = !isImportingOAuth && oauthImportInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (isImportingOAuth) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isImportingOAuth) "Mengimpor..." else "Import & Test Sync")
+                    }
+
+                    if (isOAuthReady) {
+                        OutlinedButton(
+                            onClick = onClearOAuth,
+                            enabled = !isImportingOAuth,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Hapus Token",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback Auth: Google Play Services AuthorizationClient
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -169,7 +270,7 @@ fun StatusScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Google Drive Account",
+                    text = "Google Drive Account (Opsi Cadangan)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -178,14 +279,14 @@ fun StatusScreen(
                     text = if (settings.signedInEmail.isNotBlank()) {
                         "Terhubung sebagai: ${settings.signedInEmail}"
                     } else {
-                        "Belum terhubung. Login dengan Google (scope drive.readonly) untuk membaca folder Anime_MKV."
+                        "Opsional: gunakan Google Play Services jika OAuth Android Client ID sudah terdaftar di Google Cloud Console."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onSignInGoogle) {
+                    OutlinedButton(onClick = onSignInGoogle) {
                         Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (settings.signedInEmail.isNotBlank()) "Re-authorize Drive" else "Authorize Google Drive")

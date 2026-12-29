@@ -109,4 +109,30 @@ class ResumableFileDownloaderTest {
         assertFalse(partFile.exists())
         assertEquals(freshFull, dest.readText())
     }
+
+    @Test
+    fun `retries once with refreshed access token on HTTP 401`() {
+        val payload = "AUTHORIZED_VIDEO_CONTENT"
+        server.enqueue(MockResponse().setResponseCode(401).setBody("Token expired"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(payload))
+
+        var refreshCalled = 0
+        val dest = File(tempFolder.root, "Episode 04 [1080p].mkv")
+        val result = downloader.download(
+            url = server.url("/files/jkl?alt=media").toString(),
+            destFile = dest,
+            accessToken = "expired-token",
+            refreshAccessToken = {
+                refreshCalled++
+                "fresh-token"
+            },
+        )
+
+        assertEquals(1, refreshCalled)
+        assertTrue(dest.exists())
+        assertEquals(payload, dest.readText())
+        assertEquals(payload.length.toLong(), result.totalBytes)
+        assertEquals("Bearer expired-token", server.takeRequest().getHeader("Authorization"))
+        assertEquals("Bearer fresh-token", server.takeRequest().getHeader("Authorization"))
+    }
 }

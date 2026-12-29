@@ -54,12 +54,15 @@ class AnimeRepository(
 
     fun observeSyncStatus(): Flow<SyncStatusEntity?> = database.syncStatusDao().observeStatus()
 
-    suspend fun resolveRootFolderId(accessToken: String): String {
+    suspend fun resolveRootFolderId(): String {
         val settings = settingsRepository.getSettings()
         if (settings.driveFolderIdOverride.isNotBlank()) {
             return settings.driveFolderIdOverride
         }
-        val folder = driveApiClient.findFolderByName(accessToken, settings.driveFolderName)
+        val tokenProvider: suspend (Boolean) -> String = { force ->
+            authManager.getValidAccessToken(forceRefresh = force)
+        }
+        val folder = driveApiClient.findFolderByName(tokenProvider, settings.driveFolderName)
             ?: throw IllegalStateException(
                 "Folder '${settings.driveFolderName}' tidak ditemukan di Google Drive akun ini."
             )
@@ -67,15 +70,17 @@ class AnimeRepository(
     }
 
     suspend fun syncCatalogFromDrive(): Result<Int> = runCatching {
-        val token = authManager.getAccessToken()
-        val rootFolderId = resolveRootFolderId(token)
-        val metaFolder = driveApiClient.findFolderByName(token, "_meta", rootFolderId)
+        val tokenProvider: suspend (Boolean) -> String = { force ->
+            authManager.getValidAccessToken(forceRefresh = force)
+        }
+        val rootFolderId = resolveRootFolderId()
+        val metaFolder = driveApiClient.findFolderByName(tokenProvider, "_meta", rootFolderId)
             ?: throw IllegalStateException("Subfolder '_meta' tidak ditemukan di dalam folder Drive.")
 
-        val historyFile = driveApiClient.findFileByName(token, "download_history.json", metaFolder.id)
+        val historyFile = driveApiClient.findFileByName(tokenProvider, "download_history.json", metaFolder.id)
             ?: throw IllegalStateException("File '_meta/download_history.json' tidak ditemukan.")
 
-        val rawHistory = driveApiClient.readFileText(token, historyFile.id)
+        val rawHistory = driveApiClient.readFileText(tokenProvider, historyFile.id)
         val historyDto = json.decodeFromString<DownloadHistoryDto>(rawHistory)
 
         val existingMap = database.episodeFileDao().getAllSnapshot().associateBy { it.id }
@@ -83,9 +88,9 @@ class AnimeRepository(
         database.episodeFileDao().upsertAll(mergedEntities)
 
         // Read _meta/last_run.json if present
-        val lastRunFile = driveApiClient.findFileByName(token, "last_run.json", metaFolder.id)
+        val lastRunFile = driveApiClient.findFileByName(tokenProvider, "last_run.json", metaFolder.id)
         if (lastRunFile != null) {
-            val rawLastRun = driveApiClient.readFileText(token, lastRunFile.id)
+            val rawLastRun = driveApiClient.readFileText(tokenProvider, lastRunFile.id)
             val lastRun = json.decodeFromString<LastRunDto>(rawLastRun)
             database.syncStatusDao().upsert(
                 SyncStatusEntity(
