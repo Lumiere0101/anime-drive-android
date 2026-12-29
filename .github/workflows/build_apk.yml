@@ -48,17 +48,20 @@ jobs:
           keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA256:" || true
 
       - name: Build Signed Release APK (optional if keystore secrets configured)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-          export KEYSTORE_PATH="$PWD/release.keystore"
-          ./gradlew assembleRelease --stacktrace
-          rm -f release.keystore
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+            export KEYSTORE_PATH="$PWD/release.keystore"
+            ./gradlew assembleRelease --stacktrace
+            rm -f release.keystore
+          else
+            echo "No release keystore secrets configured; skipping signed release APK."
+          fi
 
       - name: Prepare Release Artifacts
         run: |
