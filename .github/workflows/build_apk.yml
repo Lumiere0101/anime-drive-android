@@ -8,10 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-android-apk
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Test & Build APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -83,6 +87,13 @@ jobs:
           name: anime-drive-apk
           path: dist/*.apk
           retention-days: 30
+
+      - name: Update 'latest' tag to current commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          git push origin refs/tags/latest --force
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
