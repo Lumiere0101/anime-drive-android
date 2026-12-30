@@ -11,6 +11,7 @@ import com.lumiere.animedrive.data.remote.AniListApiClient
 import com.lumiere.animedrive.data.remote.DriveApiClient
 import com.lumiere.animedrive.data.remote.GoogleDriveAuthManager
 import com.lumiere.animedrive.data.remote.JikanApiClient
+import com.lumiere.animedrive.data.remote.KitsuApiClient
 import com.lumiere.animedrive.data.repository.AnimeRepository
 import okhttp3.OkHttpClient
 import java.io.File
@@ -39,6 +40,9 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
     lateinit var aniListApiClient: AniListApiClient
         private set
 
+    lateinit var kitsuApiClient: KitsuApiClient
+        private set
+
     lateinit var jikanApiClient: JikanApiClient
         private set
 
@@ -49,9 +53,9 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
         super.onCreate()
 
         apiHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(18, TimeUnit.SECONDS)
             .build()
 
         downloadHttpClient = OkHttpClient.Builder()
@@ -65,6 +69,7 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
         authManager = GoogleDriveAuthManager(this, settingsRepository, apiHttpClient)
         driveApiClient = DriveApiClient(apiHttpClient)
         aniListApiClient = AniListApiClient(apiHttpClient)
+        kitsuApiClient = KitsuApiClient(apiHttpClient)
         jikanApiClient = JikanApiClient(apiHttpClient)
         repository = AnimeRepository(
             context = this,
@@ -73,6 +78,7 @@ class AnimeDriveApp : Application(), ImageLoaderFactory {
             authManager = authManager,
             driveApiClient = driveApiClient,
             aniListApiClient = aniListApiClient,
+            kitsuApiClient = kitsuApiClient,
             jikanApiClient = jikanApiClient,
         )
     }

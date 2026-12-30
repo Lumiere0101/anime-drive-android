@@ -33,6 +33,12 @@ private data class AniListResponseDto(
 @Serializable
 private data class AniListDataDto(
     val Media: AniListMediaDto? = null,
+    val Page: AniListPageDto? = null,
+)
+
+@Serializable
+private data class AniListPageDto(
+    val media: List<AniListMediaDto> = emptyList(),
 )
 
 @Serializable
@@ -59,25 +65,34 @@ private data class AniListCoverImageDto(
 )
 
 /**
- * AniList GraphQL API v2 client (no API key required, crisp cover images, 90 req/min limit).
+ * AniList GraphQL API v2 client (no API key required, crisp cover images, ~30 req/min limit).
+ * Tracks X-RateLimit-Remaining and HTTP 429 cooldown so callers immediately fall back to Kitsu/Jikan
+ * instead of hammering a rate-limited window.
  */
 class AniListApiClient(
     private val httpClient: OkHttpClient,
     private val endpointUrl: String = "https://graphql.anilist.co",
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
+    @Volatile
+    private var rateLimitedUntilEpochMs: Long = 0L
+
+    fun isCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < rateLimitedUntilEpochMs
+
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val HTML_TAG_RE = Regex("<[^>]+>")
         private val QUERY = """
             query (${'$'}search: String) {
-              Media(search: ${'$'}search, type: ANIME) {
-                id
-                title { romaji english }
-                description(asHtml: false)
-                averageScore
-                episodes
-                coverImage { extraLarge large medium }
+              Page(page: 1, perPage: 5) {
+                media(search: ${'$'}search, type: ANIME) {
+                  id
+                  title { romaji english }
+                  description(asHtml: false)
+                  averageScore
+                  episodes
+                  coverImage { extraLarge large medium }
+                }
               }
             }
         """.trimIndent()
@@ -85,7 +100,7 @@ class AniListApiClient(
 
     suspend fun searchTopAnime(queryText: String): AnimeMetadataResult? = withContext(Dispatchers.IO) {
         val clean = queryText.trim()
-        if (clean.isBlank()) return@withContext null
+        if (clean.isBlank() || isCoolingDown()) return@withContext null
 
         val payload = json.encodeToString(
             AniListGraphQlRequest(
@@ -100,7 +115,7 @@ class AniListApiClient(
             val request = Request.Builder()
                 .url(endpointUrl)
                 .header("Accept", "application/json")
-                .header("User-Agent", "AnimeDriveAndroid/1.0.3")
+                .header("User-Agent", "AnimeDriveAndroid/1.0.4")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
@@ -108,10 +123,20 @@ class AniListApiClient(
                 ?: return@withContext null
 
             response.use { resp ->
-                if (resp.code == 429 && attempt < 2) {
-                    val retryAfterSec = resp.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
-                    delay(retryAfterSec * 1000L)
-                    return@use
+                val remaining = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
+                if (remaining != null && remaining <= 2) {
+                    rateLimitedUntilEpochMs = System.currentTimeMillis() + 25_000L
+                }
+
+                if (resp.code == 429) {
+                    val rawRetrySec = resp.header("Retry-After")?.toLongOrNull()
+                    if (attempt < 2 && rawRetrySec != null && rawRetrySec in 1L..3L) {
+                        delay(rawRetrySec * 1000L)
+                        return@use
+                    }
+                    val cooldownSec = (rawRetrySec ?: 45L).coerceIn(10L, 65L)
+                    rateLimitedUntilEpochMs = System.currentTimeMillis() + cooldownSec * 1000L
+                    return@withContext null
                 }
                 if (!resp.isSuccessful) return@withContext null
                 val body = resp.body?.string() ?: return@withContext null
@@ -122,14 +147,22 @@ class AniListApiClient(
     }
 
     internal fun parseResponse(rawJson: String): AnimeMetadataResult? {
-        val media = runCatching {
-            json.decodeFromString<AniListResponseDto>(rawJson).data?.Media
+        val data = runCatching {
+            json.decodeFromString<AniListResponseDto>(rawJson).data
         }.getOrNull() ?: return null
 
-        val posterUrl = media.coverImage?.extraLarge
-            ?: media.coverImage?.large
-            ?: media.coverImage?.medium
-        val cleanSynopsis = media.description
+        val candidates = buildList {
+            data.Page?.media?.let { addAll(it) }
+            data.Media?.let { add(it) }
+        }
+        if (candidates.isEmpty()) return null
+
+        val chosen = candidates.firstOrNull { media ->
+            !selectPosterUrl(media.coverImage).isNullOrBlank()
+        } ?: candidates.first()
+
+        val posterUrl = selectPosterUrl(chosen.coverImage)
+        val cleanSynopsis = chosen.description
             ?.replace("<br>", "\n", ignoreCase = true)
             ?.replace("<br/>", "\n", ignoreCase = true)
             ?.let { HTML_TAG_RE.replace(it, "") }
@@ -137,11 +170,16 @@ class AniListApiClient(
             ?.takeIf { it.isNotBlank() }
 
         return AnimeMetadataResult(
-            title = media.title?.romaji ?: media.title?.english ?: "",
-            posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+            title = chosen.title?.romaji ?: chosen.title?.english ?: "",
+            posterUrl = posterUrl,
             synopsis = cleanSynopsis,
-            score = media.averageScore?.let { it / 10.0 },
-            episodesCount = media.episodes,
+            score = chosen.averageScore?.let { it / 10.0 },
+            episodesCount = chosen.episodes,
         )
+    }
+
+    private fun selectPosterUrl(coverImage: AniListCoverImageDto?): String? {
+        return (coverImage?.extraLarge ?: coverImage?.large ?: coverImage?.medium)
+            ?.takeIf { it.isNotBlank() }
     }
 }

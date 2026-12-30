@@ -71,6 +71,9 @@ interface AnimeMetadataDao {
     @Query("SELECT * FROM anime_metadata")
     fun observeAll(): Flow<List<AnimeMetadataEntity>>
 
+    @Query("SELECT * FROM anime_metadata")
+    suspend fun getAllSnapshot(): List<AnimeMetadataEntity>
+
     @Query("SELECT * FROM anime_metadata WHERE animeSlug = :animeSlug LIMIT 1")
     suspend fun getBySlug(animeSlug: String): AnimeMetadataEntity?
 

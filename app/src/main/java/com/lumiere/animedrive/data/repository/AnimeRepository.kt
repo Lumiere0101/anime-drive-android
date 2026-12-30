@@ -20,6 +20,7 @@ import com.lumiere.animedrive.data.remote.AniListApiClient
 import com.lumiere.animedrive.data.remote.DriveApiClient
 import com.lumiere.animedrive.data.remote.GoogleDriveAuthManager
 import com.lumiere.animedrive.data.remote.JikanApiClient
+import com.lumiere.animedrive.data.remote.KitsuApiClient
 import com.lumiere.animedrive.data.remote.TitleNormalizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +40,7 @@ class AnimeRepository(
     private val authManager: GoogleDriveAuthManager,
     private val driveApiClient: DriveApiClient,
     private val aniListApiClient: AniListApiClient,
+    private val kitsuApiClient: KitsuApiClient,
     private val jikanApiClient: JikanApiClient,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
 ) {
@@ -125,69 +127,103 @@ class AnimeRepository(
     }
 
     /**
-     * Fetch & cache anime poster/synopsis in Room DB using AniList GraphQL (primary)
-     * with Jikan v4 fallback and title normalization.
-     * Never permanently caches null/empty posterUrl so transient failures auto-retry.
+     * Fetch & cache anime poster/synopsis in Room DB using a 3-tier waterfall:
+     * 1. AniList GraphQL (primary, high-res covers, respects 30 req/min cooldown)
+     * 2. Kitsu API v2 (fast fuzzy matcher, strong coverage for symbols like ×/★ & seasonal arcs)
+     * 3. Jikan API v4 (MAL fallback)
+     * Never permanently caches null/empty or temporary presigned posterUrl so failures auto-retry.
      */
     suspend fun ensureAnimeMetadataCached(
         animeSlug: String,
         animeTitle: String,
         forceRetry: Boolean = false,
-    ) {
+    ): Boolean {
         val cacheTtlMs = TimeUnit.DAYS.toMillis(14)
-        val retryCooldownMs = TimeUnit.SECONDS.toMillis(45)
+        val retryCooldownMs = TimeUnit.SECONDS.toMillis(30)
         val now = System.currentTimeMillis()
 
+        fun isValidCached(meta: com.lumiere.animedrive.data.local.AnimeMetadataEntity?): Boolean {
+            val url = meta?.posterUrl
+            return meta != null &&
+                !url.isNullOrBlank() &&
+                !KitsuApiClient.isTemporaryPresignedUrl(url) &&
+                (now - meta.fetchedAtEpochMs) < cacheTtlMs
+        }
+
         val cached = database.animeMetadataDao().getBySlug(animeSlug)
-        if (cached != null && !cached.posterUrl.isNullOrBlank() && (now - cached.fetchedAtEpochMs) < cacheTtlMs) {
-            return
+        if (isValidCached(cached)) {
+            return true
         }
 
         if (!forceRetry) {
             val lastFailed = failedAttemptCooldownMs[animeSlug] ?: 0L
             if ((now - lastFailed) < retryCooldownMs) {
-                return
+                return false
             }
         }
 
-        metadataMutex.withLock {
+        return metadataMutex.withLock {
             val lockedNow = System.currentTimeMillis()
             val rechecked = database.animeMetadataDao().getBySlug(animeSlug)
-            if (rechecked != null && !rechecked.posterUrl.isNullOrBlank() && (lockedNow - rechecked.fetchedAtEpochMs) < cacheTtlMs) {
-                return
+            if (rechecked != null &&
+                !rechecked.posterUrl.isNullOrBlank() &&
+                !KitsuApiClient.isTemporaryPresignedUrl(rechecked.posterUrl) &&
+                (lockedNow - rechecked.fetchedAtEpochMs) < cacheTtlMs
+            ) {
+                return@withLock true
             }
 
             if (!forceRetry) {
                 val lastFailed = failedAttemptCooldownMs[animeSlug] ?: 0L
                 if ((lockedNow - lastFailed) < retryCooldownMs) {
-                    return
+                    return@withLock false
                 }
             }
 
             val candidates = TitleNormalizer.buildSearchCandidates(animeTitle)
-            if (candidates.isEmpty()) return
+            if (candidates.isEmpty()) return@withLock false
 
             var resolvedPoster: String? = null
             var resolvedSynopsis: String? = null
             var resolvedScore: Double? = null
             var resolvedEpisodes: Int? = null
 
-            // 1. Primary: AniList GraphQL API (fast, high-res coverImage, forgiving search)
-            for (query in candidates) {
-                throttleMetadataRequest(minIntervalMs = 300L)
-                val aniList = aniListApiClient.searchTopAnime(query)
-                if (aniList != null && !aniList.posterUrl.isNullOrBlank()) {
-                    resolvedPoster = aniList.posterUrl
-                    resolvedSynopsis = aniList.synopsis
-                    resolvedScore = aniList.score
-                    resolvedEpisodes = aniList.episodesCount
-                    break
+            // 1. Primary: AniList GraphQL API (top 2 most specific queries to conserve 30 req/min quota)
+            if (!aniListApiClient.isCoolingDown()) {
+                for (query in candidates.take(2)) {
+                    if (aniListApiClient.isCoolingDown()) break
+                    throttleMetadataRequest(minIntervalMs = 350L)
+                    val aniList = aniListApiClient.searchTopAnime(query)
+                    if (aniList != null && !aniList.posterUrl.isNullOrBlank()) {
+                        resolvedPoster = aniList.posterUrl
+                        resolvedSynopsis = aniList.synopsis
+                        resolvedScore = aniList.score
+                        resolvedEpisodes = aniList.episodesCount
+                        break
+                    }
                 }
             }
 
-            // 2. Fallback: Jikan API v4 if AniList did not return a poster
-            if (resolvedPoster.isNullOrBlank()) {
+            // 2. Secondary: Kitsu API v2 (fast, generous rate limit, handles ×/★ & Japanese arc titles)
+            if (resolvedPoster.isNullOrBlank() && !kitsuApiClient.isCoolingDown()) {
                 for (query in candidates) {
+                    if (kitsuApiClient.isCoolingDown()) break
+                    throttleMetadataRequest(minIntervalMs = 200L)
+                    val kitsu = kitsuApiClient.searchTopAnime(query)
+                    if (kitsu != null && !kitsu.posterUrl.isNullOrBlank()) {
+                        resolvedPoster = kitsu.posterUrl
+                        resolvedSynopsis = kitsu.synopsis
+                        resolvedScore = kitsu.score
+                        resolvedEpisodes = kitsu.episodesCount
+                        break
+                    }
+                }
+            }
+
+            // 3. Tertiary fallback: Jikan API v4 (MAL)
+            if (resolvedPoster.isNullOrBlank() && !jikanApiClient.isCoolingDown()) {
+                for (query in candidates.take(3)) {
+                    if (jikanApiClient.isCoolingDown()) break
                     throttleMetadataRequest(minIntervalMs = 450L)
                     val jikan = jikanApiClient.searchTopAnime(query)
                     val poster = jikan?.images?.webp?.largeImageUrl
@@ -216,11 +252,51 @@ class AnimeRepository(
                         fetchedAtEpochMs = System.currentTimeMillis(),
                     )
                 )
+                true
             } else {
                 // Do NOT cache posterUrl = null permanently; allow retry after short cooldown
                 failedAttemptCooldownMs[animeSlug] = System.currentTimeMillis()
+                false
             }
         }
+    }
+
+    /**
+     * Automatically backfills missing, expired, or invalid posters for all anime in the local catalog.
+     */
+    suspend fun backfillMissingMetadata(forceRetry: Boolean = false): Int {
+        if (forceRetry) {
+            failedAttemptCooldownMs.clear()
+        }
+        val cacheTtlMs = TimeUnit.DAYS.toMillis(14)
+        val now = System.currentTimeMillis()
+
+        val allFiles = database.episodeFileDao().getAllSnapshot()
+        if (allFiles.isEmpty()) return 0
+
+        val existingBySlug = database.animeMetadataDao().getAllSnapshot().associateBy { it.animeSlug }
+        val distinctAnime = LinkedHashMap<String, String>()
+        for (file in allFiles) {
+            if (file.animeSlug.isNotBlank() && !distinctAnime.containsKey(file.animeSlug)) {
+                distinctAnime[file.animeSlug] = file.anime
+            }
+        }
+
+        var updatedCount = 0
+        for ((slug, title) in distinctAnime) {
+            val cached = existingBySlug[slug]
+            val cachedUrl = cached?.posterUrl
+            val needsFetch = cached == null ||
+                cachedUrl.isNullOrBlank() ||
+                KitsuApiClient.isTemporaryPresignedUrl(cachedUrl) ||
+                (now - cached.fetchedAtEpochMs) >= cacheTtlMs
+            if (needsFetch) {
+                if (ensureAnimeMetadataCached(slug, title, forceRetry = forceRetry)) {
+                    updatedCount++
+                }
+            }
+        }
+        return updatedCount
     }
 
     private suspend fun throttleMetadataRequest(minIntervalMs: Long) {

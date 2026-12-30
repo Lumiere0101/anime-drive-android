@@ -111,6 +111,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _authResolutionIntents = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
     val authResolutionIntents = _authResolutionIntents.asSharedFlow()
 
+    init {
+        // Automatically backfill missing/expired posters for existing catalog items on startup
+        viewModelScope.launch {
+            runCatching { repository.backfillMissingMetadata(forceRetry = false) }
+        }
+    }
+
     fun syncCatalog() {
         if (_isSyncing.value) return
         viewModelScope.launch {
@@ -119,6 +126,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSyncing.value = false
             result.onSuccess { count ->
                 _messages.tryEmit("Sync berhasil: $count file tersimpan di katalog offline")
+                // Trigger background poster backfill for newly synced or previously failed titles
+                viewModelScope.launch {
+                    runCatching { repository.backfillMissingMetadata(forceRetry = true) }
+                }
             }.onFailure { err ->
                 _messages.tryEmit("Sync gagal: ${err.message ?: "Unknown error"}")
             }

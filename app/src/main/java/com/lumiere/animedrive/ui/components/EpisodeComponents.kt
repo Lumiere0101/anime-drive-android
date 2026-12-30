@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,7 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.lumiere.animedrive.data.local.DownloadStatus
 import com.lumiere.animedrive.data.local.EpisodeFileEntity
 import com.lumiere.animedrive.ui.model.GroupedEpisode
@@ -72,30 +73,37 @@ fun PillBadge(
 }
 
 @Composable
+private fun PosterPlaceholderBox(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Default.Movie,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(28.dp),
+        )
+    }
+}
+
+@Composable
 fun PosterImage(
     posterUrl: String?,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
     if (!posterUrl.isNullOrBlank()) {
-        AsyncImage(
+        SubcomposeAsyncImage(
             model = posterUrl,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            loading = { PosterPlaceholderBox(Modifier.fillMaxSize()) },
+            error = { PosterPlaceholderBox(Modifier.fillMaxSize()) },
         )
     } else {
-        Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Default.Movie,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(28.dp),
-            )
-        }
+        PosterPlaceholderBox(modifier)
     }
 }
 
